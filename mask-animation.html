@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Spinning mask illusion</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:radial-gradient(circle at 50% 42%,#4c1038,#06030c 72%)}
+canvas{display:block}
+</style>
+</head>
+<body>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const R = Math.random, V = (x,y,z) => new THREE.Vector3(x,y,z);
+const renderer = new THREE.WebGLRenderer({antialias:true, alpha:true});
+const dpr = Math.min(devicePixelRatio, 2);
+renderer.setPixelRatio(dpr);
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+// Orthographic camera + no depth test = the direction illusion
+const camera = new THREE.OrthographicCamera(-1,1,1,-1,0.1,20);
+camera.position.z = 8;
+const rig = new THREE.Group();
+scene.add(rig);
+
+/* ---------- mask ---------- */
+const bump = (d,s) => Math.exp(-d*d/(s*s));
+function faceZ(x,y,u,v){
+  let z = 0.8*Math.sqrt(1-u*u*0.93) - 0.16*v*v;
+  if (y < 0.35 && y > -0.34) {              // nose
+    const t = (0.35-y)/0.6;
+    z += 0.3*Math.min(t,1)*bump(x, 0.07+0.05*t)*(y < -0.24 ? (y+0.34)*10 : 1);
+  }
+  z += 0.07*bump(y-0.36,0.1);               // brow ridge
+  z -= 0.12*bump(Math.abs(x)-0.36,0.17)*bump(y-0.13,0.13); // eye sockets
+  z += 0.06*bump(y+0.58,0.07)*bump(x,0.25); // lips
+  z += 0.08*bump(y+1.05,0.15)*bump(x,0.2);  // chin
+  return z;
+}
+function painted(x,y){
+  const a = Math.abs(x), e = a-0.36;
+  if ((e/0.2)**2 + ((y-0.12-e*0.18)/0.055)**2 < 1) return true;          // eyes
+  const s = Math.abs(y-0.14)/0.56;
+  if (s < 1 && Math.abs(e) < 0.055*(1-s)) return true;                   // scars
+  if (a > 0.13 && a < 0.62 && Math.abs(y-0.45+(a-0.36)**2*1.2-(0.36-a)*0.15) < 0.028) return true; // brows
+  if (a < 0.42 && Math.abs(y+0.66-x*x*0.9) < 0.035*(1-a/0.42)+0.006) return true; // smile
+  return false;
+}
+function maskPoints(n){
+  const p = [];
+  while (p.length < n*3) {
+    const u = R()*2-1, v = R()*2-1;
+    const w = v > 0 ? 0.92*(1-Math.pow(v,6)*0.45) : 0.92*(1-Math.pow(-v,2.1)*0.82);
+    if (R() > w/0.92) continue;
+    const x = u*w, y = v*1.3 - (v > 0.8 ? u*u*0.12 : 0);
+    if (!painted(x,y)) p.push(x, y, faceZ(x,y,u,v));
+  }
+  return p;
+}
+
+/* ---------- hand (tapered capsules) ---------- */
+const bones = [];
+function chain(pts, radii){
+  for (let i=0;i<pts.length-1;i++)
+    bones.push({a:V(...pts[i]), b:V(...pts[i+1]), r1:radii[i], r2:radii[i+1]});
+}
+chain([[0.02,-0.43,1.02],[0.07,-0.8,1.02],[0.13,-1.2,0.95],[0.2,-1.65,0.8]], [0.065,0.085,0.11,0.14]); // index
+chain([[0.2,-1.65,0.8],[-0.33,-1.48,0.85],[-0.4,-1.68,1.02],[-0.15,-1.8,1.02]], [0.14,0.1,0.085,0.065]); // middle
+chain([[0.25,-1.8,0.75],[-0.3,-1.7,0.68],[-0.42,-1.92,0.85],[-0.2,-2.0,0.9]], [0.13,0.09,0.078,0.06]); // ring
+chain([[0.25,-1.95,0.68],[-0.2,-1.95,0.52],[-0.34,-2.12,0.65]], [0.11,0.075,0.052]); // pinky
+chain([[0.25,-2.15,0.75],[-0.05,-1.88,1.05],[-0.1,-1.58,1.12],[-0.02,-1.38,1.1]], [0.17,0.11,0.085,0.062]); // thumb
+chain([[0.2,-1.65,0.8],[0.25,-1.95,0.74],[0.33,-2.3,0.68],[0.4,-2.62,0.66]], [0.18,0.26,0.19,0.23]); // palm, wrist
+function inside(q, skip){
+  const line = new THREE.Line3(), c = V(0,0,0), t = V(0,0,0);
+  return bones.some(o => {
+    if (o === skip) return false;
+    line.set(o.a,o.b);
+    const k = line.closestPointToPointParameter(q,true);
+    line.at(k,c);
+    return t.copy(q).sub(c).length() < (o.r1+(o.r2-o.r1)*k)*0.92;
+  });
+}
+function handPoints(n){
+  const p = [], area = bones.map(o => o.a.distanceTo(o.b)*(o.r1+o.r2));
+  const total = area.reduce((s,a)=>s+a,0);
+  bones.forEach((o,i) => {
+    const d = o.b.clone().sub(o.a).normalize();
+    const s = d.clone().cross(V(0,0,1)).normalize(), f = d.clone().cross(s);
+    for (let j=0;j<n*area[i]/total;j++){
+      let q;
+      if (R() < 0.12) {               // rounded joint
+        const end = R() < 0.5;
+        q = V(R()-0.5,R()-0.5,R()-0.5).normalize().multiplyScalar(end?o.r1:o.r2).add(end?o.a:o.b);
+      } else {
+        const t = R(), g = R()*Math.PI*2, r = o.r1+(o.r2-o.r1)*t;
+        q = o.a.clone().lerp(o.b,t).addScaledVector(s,Math.cos(g)*r).addScaledVector(f,Math.sin(g)*r);
+      }
+      if (q.y > -2.62 && !inside(q,o)) p.push(q.x,q.y,q.z);
+    }
+  });
+  return p;
+}
+
+/* ---------- particles ---------- */
+const uni = {time:{value:0}, size:{value:1.5*dpr}};
+function cloud(pos, bright){
+  const prog = {value:0};
+  const g = new THREE.BufferGeometry(), n = pos.length/3;
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos,3));
+  g.setAttribute('order', new THREE.Float32BufferAttribute(Array.from({length:n},R),1));
+  g.setAttribute('seed', new THREE.Float32BufferAttribute(Array.from({length:n*3},()=>R()*2-1),3));
+  const m = new THREE.ShaderMaterial({
+    uniforms:{...uni, prog, bright:{value:bright}},
+    transparent:true, depthTest:false, depthWrite:false, blending:THREE.AdditiveBlending,
+    vertexShader:`
+      attribute vec3 seed; attribute float order; uniform float time, prog, size, bright; varying float a;
+      void main(){
+        float k = clamp((prog*1.25 - order)/0.25, 0.0, 1.0);
+        vec3 p = position + seed*pow(1.0-k, 3.0)*2.2;
+        p += sin(time*1.7 + seed*40.0)*0.004;
+        vec4 w = modelMatrix*vec4(p,1.0);
+        a = k*bright*(0.6+0.4*sin(time*2.0+seed.x*60.0));
+        gl_Position = projectionMatrix*viewMatrix*w;
+        gl_PointSize = size;
+      }`,
+    fragmentShader:`varying float a; void main(){ gl_FragColor = vec4(vec3(1.0,0.86,0.8), a); }`
+  });
+  const pts = new THREE.Points(g,m);
+  pts.frustumCulled = false;
+  rig.add(pts);
+  return prog;
+}
+const face = cloud(maskPoints(42000), 0.25);
+const hand = cloud(handPoints(20000), 0.33);
+
+/* ---------- glowing outline ---------- */
+const lineMat = new THREE.LineBasicMaterial({color:0xffb450, transparent:true, depthTest:false, blending:THREE.AdditiveBlending});
+function path(f, n=120){
+  const pts = Array.from({length:n}, (_,i) => { const [x,y] = f(i/(n-1)); return V(x,y,0); });
+  const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), lineMat);
+  line.userData.n = n; scene.add(line); return line;
+}
+const lines = [];
+for (const s of [-1,1]) {
+  lines.push(path(t => { const v = 1-2*t;
+    const w = v > 0 ? 0.92*(1-Math.pow(v,6)*0.45) : 0.92*(1-Math.pow(-v,2.1)*0.82);
+    return [s*w, v*1.3]; }));
+  lines.push(path(t => { const x = 0.13+0.49*t; return [s*x, 0.45-(x-0.36)**2*1.2-(x-0.36)*0.15]; }));
+  lines.push(path(t => { const a = t*Math.PI*2;
+    return [s*(0.36+0.055*Math.sin(a)**3), 0.14+0.56*Math.cos(a)**3]; }));
+}
+lines.push(path(t => { const x = -0.42+0.84*t; return [x, -0.66+x*x*0.9]; }));
+
+/* ---------- glowing eyes ---------- */
+const c = document.createElement('canvas'); c.width = c.height = 64;
+const x = c.getContext('2d'), gr = x.createRadialGradient(32,32,0,32,32,32);
+gr.addColorStop(0,'#fff'); gr.addColorStop(0.15,'#fff'); gr.addColorStop(0.3,'rgba(255,255,255,.45)'); gr.addColorStop(1,'rgba(255,255,255,0)');
+x.fillStyle = gr; x.fillRect(0,0,64,64);
+const eyeMat = new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c), color:0xff3b30, blending:THREE.AdditiveBlending, depthTest:false});
+const eyes = [-0.34,0.34].map(ex => {
+  const s = new THREE.Sprite(eyeMat);
+  s.position.set(ex,0.12,0.68); rig.add(s); return s;
+});
+
+function resize(){
+  renderer.setSize(innerWidth, innerHeight);
+  const asp = innerWidth/innerHeight, h = Math.max(6, 2.8/asp);
+  camera.left = -h*asp/2; camera.right = h*asp/2;
+  camera.top = -0.62+h/2; camera.bottom = -0.62-h/2;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+
+const clock = new THREE.Clock();
+const step = (t,start,len) => Math.min(Math.max((t-start)/len,0),1);
+renderer.setAnimationLoop(() => {
+  const t = clock.getElapsedTime();
+  uni.time.value = t;
+  // timeline (seconds): outline, face, hand, eyes, spin
+  const draw = step(t,0.3,3);
+  lines.forEach(l => l.geometry.setDrawRange(0, Math.floor(draw*l.userData.n)));
+  face.value = step(t,3,3.5);
+  hand.value = step(t,6,3);
+  lineMat.opacity = (1-face.value*0.85)*(1-step(t,9,0.8));
+  const eye = step(t,9,1);
+  eyes.forEach(s => s.scale.setScalar(eye*(0.14+0.015*Math.sin(t*4))));
+  const spin = Math.max(t-10,0);
+  rig.rotation.y = 2.3*(spin < 1 ? spin*spin/2 : spin-0.5);
+  renderer.render(scene,camera);
+});
+</script>
+</body>
+</html>
